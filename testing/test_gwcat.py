@@ -58,10 +58,14 @@ class TestRequest(unittest.TestCase):
         url="url"
         params="params"
         with mock.patch("Scripts.data_access.gwcatalog_api.requests.request",return_value=response) as mock_get:
-            with mock.patch("Scripts.data_access.gwcatalog_api.print"):
+            with mock.patch("Scripts.data_access.gwcatalog_api.print") as mock_print:
                 with self.assertRaises(gwcatalog_api.ResponseFailure):
                     retval=gwcatalog_api.try_request("GET",url, params=params)
         self.assertEqual(5,mock_get.call_count)
+        #the message reports the number of the last attempt
+        self.assertTrue(mock_print.call_args.args[0].endswith("returned code 500 with attempt 5"))
+        #headers default to None, so that requests uses its default headers
+        self.assertIsNone(mock_get.call_args.kwargs["headers"])
         #exception during requests.get
         with mock.patch("Scripts.data_access.gwcatalog_api.requests.request",side_effect=TimeoutError("Timeout")) as mock_get:
             with mock.patch("Scripts.data_access.gwcatalog_api.print") as mock_print:

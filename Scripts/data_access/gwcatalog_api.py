@@ -338,7 +338,7 @@ def get_trait_name(trait):
     else:
         return r.json()["trait"]
 
-def try_request(method,url,headers="",data="", params={},retry_count=5):
+def try_request(method,url,headers=None,data="", params={},retry_count=5):
     """
     Make a GET/POST request and handle possible errors
     In: method, url, headers,data,parameters, number fo times to retry the request
@@ -357,7 +357,7 @@ def try_request(method,url,headers="",data="", params={},retry_count=5):
                     headers,
                     data,
                     r.status_code
-                    ,tries+1))
+                    ,tries))
                 break
             tries+=1
     except Exception as e:
