@@ -1,6 +1,6 @@
 from annotation_model import Value, Annotation
 from group_annotation import CSAnnotation, CatalogAnnotation, ExtraColAnnotation, FGAnnotation, FunctionalAnnotation, PreviousReleaseAnnotation, Gnomad4Annotation
-from grouping_model import CSInfo, CSLocus, Grouping, LDMode, PeakLocus, PhenoData, PhenoInfo, SummstatColumns, Var
+from grouping_model import CSInfo, CSLocus, Grouping, LDMode, Locus, PeakLocus, PhenoData, PhenoInfo, SummstatColumns, Var
 from grouping import ld_threshold, _passes_threshold_eq
 from data_access.db import Variant
 from typing import Any, Dict, Optional, TextIO, NamedTuple, List, Tuple, TypeVar, cast
@@ -28,6 +28,32 @@ class TopReportOptions(NamedTuple):
     pval_is_mlog10p: bool = False
     
 
+
+# chromosome names that are not numbers, in the numbering used elsewhere in autoreporting
+CHROM_NUMBERS = {"X":23, "Y":24, "M":25, "MT":25}
+
+def chrom_sort_key(chrom:str)->Tuple[int,int,str]:
+    """Sort key for chromosomes: 1-22 in numeric order, then X (23), Y (24) and MT (25), then other names alphabetically
+    """
+    c = str(chrom)
+    if c[:3].lower() == "chr":
+        c = c[3:]
+    if c.isdigit():
+        return (0, int(c), "")
+    if c.upper() in CHROM_NUMBERS:
+        return (0, CHROM_NUMBERS[c.upper()], "")
+    return (1, 0, c)
+
+def var_sort_key(v:Var, pval_is_mlog10p:bool)->Tuple[Tuple[int,int,str],int,float,str,str]:
+    """Sort key for report rows: chromosome, position, significance (most significant first), then ref and alt
+    """
+    significance = -v.pval if pval_is_mlog10p else v.pval
+    return (chrom_sort_key(v.id.chrom), v.id.pos, significance, v.id.ref, v.id.alt)
+
+def sort_loci(loci:List[Locus], pval_is_mlog10p:bool)->List[Locus]:
+    """Order loci by their lead variant: chromosome, position, significance
+    """
+    return sorted(loci, key=lambda l: var_sort_key(l.get_vars().lead, pval_is_mlog10p))
 
 def format_value(value:Value)->str:
     if value is None:
@@ -100,7 +126,8 @@ def generate_variant_report(data:PhenoData,output:TextIO, options: VariantReport
     if options.finngen_variants_only and FGAnnotation.get_name() in data.annotations:
         fg_variant_set = set(data.annotations[FGAnnotation.get_name()].keys())
     ### For each locus, and each variant in them, calculate values & write output
-    for locus in data.loci:
+    # loci in the same order as in the top report
+    for locus in sort_loci(data.loci, options.pval_is_mlog10p):
         vars:List[Var] = []
         locus_v_lists = locus.get_vars()
         lead = locus_v_lists.lead
@@ -109,8 +136,9 @@ def generate_variant_report(data:PhenoData,output:TextIO, options: VariantReport
         vars.extend(ld_partners)
         vars.extend(cs_vars)
         vars.append(lead)
-        # remove duplicates
-        vars = sorted(list(set(vars)),key = lambda x: x.pval, reverse=options.pval_is_mlog10p)
+        # remove duplicates, keeping the first one (not a set: its order changes between runs, and it decides the order of exact ties)
+        # rows of a locus by chromosome, position, significance
+        vars = sorted(dict.fromkeys(vars),key = lambda x: var_sort_key(x, options.pval_is_mlog10p))
         # drop non-FinnGen variants if requested
         if fg_variant_set is not None:
             vars = [v for v in vars if v.id in fg_variant_set]
@@ -325,7 +353,8 @@ def generate_top_report(data:PhenoData,output:TextIO, options: TopReportOptions,
     controls = data.phenoinfo.controls
 
     output.write("\t".join(columns)+"\n")
-    for locus in data.loci:
+    # one row per locus, by lead variant chromosome, position, significance
+    for locus in sort_loci(data.loci, options.pval_is_mlog10p):
         #column values for the row
         cols:Dict[str,Value] = defaultdict(lambda:None)
 
