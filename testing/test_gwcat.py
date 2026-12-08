@@ -372,5 +372,84 @@ class testGWASDB(unittest.TestCase):
         ]
         self.assertEqual(assocs,validationdata)
 
+class TestTraitSplitting(unittest.TestCase):
+    """Splitting of multi-trait MAPPED_TRAIT values, where trait names can contain commas
+    """
+    def test_split_trait_names(self):
+        uris = ["u1", "u2"]
+        # plain case
+        self.assertEqual(gwcatalog_api.split_trait_names("asthma, height", uris), ["asthma", "height"])
+        # comma without space is part of a name
+        self.assertEqual(gwcatalog_api.split_trait_names("N6,N6-dimethyllysine measurement, height", uris), ["N6,N6-dimethyllysine measurement", "height"])
+        # comma and space in a name, resolved with known names of either URI
+        self.assertEqual(gwcatalog_api.split_trait_names("osteoarthritis, hip, height", uris, {"u1": "osteoarthritis, hip"}), ["osteoarthritis, hip", "height"])
+        self.assertEqual(gwcatalog_api.split_trait_names("osteoarthritis, hip, height", uris, {"u2": "height"}), ["osteoarthritis, hip", "height"])
+        self.assertEqual(gwcatalog_api.split_trait_names("height, osteoarthritis, hip", uris, {"u2": "osteoarthritis, hip"}), ["height", "osteoarthritis, hip"])
+        # three traits, middle one with comma
+        self.assertEqual(
+            gwcatalog_api.split_trait_names("a, total hip, arthroplasty, b", ["u1", "u2", "u3"], {"u2": "total hip, arthroplasty"}),
+            ["a", "total hip, arthroplasty", "b"])
+        # ambiguous without known names: every URI gets the whole value instead of a wrong name
+        self.assertEqual(gwcatalog_api.split_trait_names("Diarrhea, Infantile, Astroviridae infectious disease", uris),
+            ["Diarrhea, Infantile, Astroviridae infectious disease"]*2)
+        # known name that does not fit: whole value
+        self.assertEqual(gwcatalog_api.split_trait_names("osteoarthritis, hip, height", uris, {"u1": "something else"}),
+            ["osteoarthritis, hip, height"]*2)
+        # names separated by ',' without spaces
+        self.assertEqual(gwcatalog_api.split_trait_names("B,C", uris), ["B", "C"])
+
+    def test_trait_names_by_uri(self):
+        data = pd.DataFrame({
+            "MAPPED_TRAIT": ["osteoarthritis, hip", "height", "height, weight", "osteoarthritis, hip, height", "bmi", "body mass index", "x, y, z"],
+            "MAPPED_TRAIT_URI": ["u1", "u2", "u2, u3", "u1, u2", "u4", "u4", "u5, u6"],
+        })
+        names = gwcatalog_api.trait_names_by_uri(data)
+        # u4 has conflicting names, u5/u6 are only in a row that can not be split
+        self.assertEqual(names, {"u1": "osteoarthritis, hip", "u2": "height", "u3": "weight"})
+
+    def test_split_traits_with_known_names(self):
+        data = pd.DataFrame({
+            "variant": ["1", "2"],
+            "MAPPED_TRAIT": ["osteoarthritis, hip", "osteoarthritis, hip, total hip arthroplasty"],
+            "MAPPED_TRAIT_URI": ["http://efo/A", "http://efo/A, http://efo/B"],
+        })
+        out = gwcatalog_api.split_traits(data, known_names=gwcatalog_api.trait_names_by_uri(data))
+        expected = pd.DataFrame({
+            "variant": ["1", "2", "2"],
+            "MAPPED_TRAIT": ["osteoarthritis, hip", "osteoarthritis, hip", "total hip arthroplasty"],
+            "MAPPED_TRAIT_URI": ["http://efo/A", "http://efo/A", "http://efo/B"],
+        })
+        self.assertTrue(expected.equals(out))
+
+def _localdb_buffer(rows):
+    cols = ["SNP_ID_CURRENT","CHR_ID","CHR_POS","P-VALUE","PVALUE_MLOG","MAPPED_TRAIT","MAPPED_TRAIT_URI","LINK","STUDY"]
+    buf = StringIO()
+    pd.DataFrame(rows, columns=cols).to_csv(buf, index=False, sep="\t")
+    buf.seek(0)
+    return buf
+
+class TestLocalDBFixes(unittest.TestCase):
+    def test_chromosome_x(self):
+        """GWAS Catalog chromosome X is matched to chromosome 23"""
+        class XAlleleDB(AlleleDB):
+            def get_alleles(self, positions):
+                return [VariantData(Variant("23", 500, "G", "T"), [], 777) for p in positions if (p.chromosome, p.position) == ("23", 500)]
+        buf = _localdb_buffer([[777, "X", 500, 1e-10, 10.0, "height", "http://efo/EFO_1", "link", "study"]])
+        db = gwcatalog_api.LocalDB(buf, 5e-8, 0, XAlleleDB())
+        assocs = db.associations_for_regions([Region("23", 499, 500)])
+        self.assertEqual([(a["chrom"], a["pos"], a["ref"], a["alt"], a["trait"]) for a in assocs], [("23", 500, "G", "T", "EFO_1")])
+
+    def test_trait_names_with_commas(self):
+        """Trait names with commas in multi-trait rows get the right URIs, using names from other rows of the file"""
+        buf = _localdb_buffer([
+            [12345, "1", 1, 1e-10, 10.0, "osteoarthritis, hip, total hip arthroplasty", "http://efo/EFO_A, http://efo/EFO_B", "link", "study"],
+            [99999, "5", 1000, 1e-10, 10.0, "osteoarthritis, hip", "http://efo/EFO_A", "link2", "study2"],
+        ])
+        db = gwcatalog_api.LocalDB(buf, 5e-8, 0, MockAlleleDB())
+        assocs = db.associations_for_regions([Region("1", 0, 1)])
+        self.assertEqual(sorted((a["trait"], a["trait_name"]) for a in assocs),
+            [("EFO_A", "osteoarthritis, hip"), ("EFO_B", "total hip arthroplasty")])
+
+
 if __name__=="__main__":
     unittest.main()
