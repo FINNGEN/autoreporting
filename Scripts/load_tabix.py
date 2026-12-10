@@ -41,7 +41,8 @@ class TabixResource:
             opts.r,
             opts.a
         ]
-        self.sequences = set(self.fileobject.contigs)
+        # list in tabix index order, not a set: grouping iterates over the sequences, and set order changes between runs
+        self.sequences = list(dict.fromkeys(self.fileobject.contigs))
         #if header is stored in tabix-compatible format, use that
         if len(self.fileobject.header) != 0:
             self.header = self.fileobject.header[-1].split("\t")

@@ -12,6 +12,20 @@ class TestTBResource(unittest.TestCase):
         with tb_resource_manager("testing/db_resources/test_vcf.vcf.gz","#CHROM","POS","REF","ALT") as tbres:
             pass
 
+    def test_sequence_order(self):
+        """Sequences are in the order of the tabix index, so that iterating over them is the same in every run"""
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            fname = os.path.join(d, "seqs.tsv")
+            chroms = ["1", "2", "10", "22", "23", "X"]
+            with open(fname, "w") as f:
+                f.write("#chrom\tpos\tref\talt\n")
+                for c in chroms:
+                    f.write(f"{c}\t100\tA\tG\n")
+            pysam.tabix_index(fname, seq_col=0, start_col=1, end_col=1, meta_char="#")
+            with tb_resource_manager(fname + ".gz","#chrom","pos","ref","alt") as tbres:
+                self.assertEqual(tbres.sequences, chroms)
+
     def test_read_region(self):
         with tb_resource_manager("testing/db_resources/test_vcf.vcf.gz","#CHROM","POS","REF","ALT") as tbres:
             region = tbres.load_region("1",10018,10039,["ID"])

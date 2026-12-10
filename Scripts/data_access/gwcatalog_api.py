@@ -5,6 +5,7 @@ import os
 from typing import List, Text, Dict, Any, Optional, NamedTuple
 from io import StringIO
 from itertools import groupby
+from collections import defaultdict
 import pandas as pd, numpy as np # type: ignore
 from data_access.db import ExtDB, AlleleDB, Location, VariantData, Variant, Rsid, RsidVar
 from autoreporting_utils import Region
@@ -32,6 +33,9 @@ class ResponseFailure(RequestError):
     def __init__(self,parameters=None):
         super(RequestError,self).__init__()
         self.parameters=parameters
+
+# GWAS Catalog chromosome -> chromosome in our data. Same mapping as in VCFAlleleDB.
+GWCAT_CHROMOSOMES = {"X":"23","Y":"24","MT":"25"}
 
 class SummaryApi(ExtDB):
     """ 
@@ -139,6 +143,10 @@ class LocalDB(ExtDB):
             raise FileNotFoundError("argument {} to flag '--local-gwascatalog' not found: Does the file exist?".format(db_path))
         self.alleledb = alleledb
         self.df=self.df.astype(str)
+        # GWAS Catalog uses X, Y and MT. Use the same numeric chromosomes as the summary statistics and the allele VCF (VCFAlleleDB).
+        self.df["CHR_ID"]=self.df["CHR_ID"].replace(GWCAT_CHROMOSOMES)
+        # trait names for each trait URI, used to split MAPPED_TRAIT of multi-trait rows (see split_trait_names)
+        self.trait_names=trait_names_by_uri(self.df)
         self.df=self.df.loc[ ~ self.df["CHR_POS"].str.contains(";") ,:]
         self.df=self.df.loc[ ~ self.df["CHR_POS"].str.contains("x") ,:]
         self.df["CHR_POS"]=pd.to_numeric(self.df["CHR_POS"],errors="coerce")
@@ -160,7 +168,7 @@ class LocalDB(ExtDB):
         cols=["SNP_ID_CURRENT","CHR_ID","CHR_POS","P-VALUE","PVALUE_MLOG","MAPPED_TRAIT","MAPPED_TRAIT_URI","LINK","STUDY"]
         tmpdf=df.loc[:,cols].copy()
         #deal with multiple efo codes in retval trait uri column
-        retval = split_traits(tmpdf)
+        retval = split_traits(tmpdf,known_names=self.trait_names)
         if retval.empty:
             return []
         retval=retval.reset_index()
@@ -330,7 +338,7 @@ def get_trait_name(trait):
     else:
         return r.json()["trait"]
 
-def try_request(method,url,headers="",data="", params={},retry_count=5):
+def try_request(method,url,headers=None,data="", params={},retry_count=5):
     """
     Make a GET/POST request and handle possible errors
     In: method, url, headers,data,parameters, number fo times to retry the request
@@ -349,7 +357,7 @@ def try_request(method,url,headers="",data="", params={},retry_count=5):
                     headers,
                     data,
                     r.status_code
-                    ,tries+1))
+                    ,tries))
                 break
             tries+=1
     except Exception as e:
@@ -369,11 +377,88 @@ def parse_efo(code):
         return code.split("/").pop()
 
 
-def split_traits(df,traitname="MAPPED_TRAIT",traituriname="MAPPED_TRAIT_URI"):
+def _segment_trait_names(tokens: List[str], uris: List[str], known_names: Dict[str,str]) -> List[List[str]]:
+    """Ways to join consecutive tokens with ', ' into one name per URI, so that URIs with a known name get exactly that name.
+    Args:
+        tokens (List[str]): MAPPED_TRAIT split on ', '
+        uris (List[str]): MAPPED_TRAIT_URI split on ','
+        known_names (Dict[str,str]): URI -> trait name
+    Returns:
+        (List[List[str]]): At most two solutions, so one solution means that the split is unambiguous.
     """
-    Split gwascatalog trait column to single traits. 
+    solutions: List[List[str]] = []
+    def walk(i: int, j: int, names: List[str]) -> None:
+        if len(solutions) > 1:
+            return
+        if j == len(uris):
+            if i == len(tokens):
+                solutions.append(names)
+            return
+        known = known_names.get(uris[j])
+        max_len = len(tokens) - i - (len(uris) - j - 1)
+        lengths = [known.count(", ") + 1] if known is not None else range(1, max_len + 1)
+        for k in lengths:
+            if k < 1 or k > max_len:
+                continue
+            name = ", ".join(tokens[i:i+k])
+            if known is not None and name != known:
+                continue
+            walk(i + k, j + 1, names + [name])
+    walk(0, 0, [])
+    return solutions
+
+def split_trait_names(names: str, uris: List[str], known_names: Optional[Dict[str,str]] = None) -> List[str]:
+    """Split a MAPPED_TRAIT value into one trait name per MAPPED_TRAIT_URI.
+    The names are separated by ', ' and are in the same order as the URIs, but a name can also contain ', ',
+    e.g. 'osteoarthritis, hip', or ',', e.g. 'N6,N6-dimethyllysine measurement'.
+    Args:
+        names (str): MAPPED_TRAIT value
+        uris (List[str]): MAPPED_TRAIT_URI split on ','
+        known_names (Optional[Dict[str,str]]): URI -> trait name, used to resolve names that contain ', ' (see trait_names_by_uri)
+    Returns:
+        (List[str]): One name per URI. If the names can not be split unambiguously, each URI gets the whole MAPPED_TRAIT value.
+    """
+    n = len(uris)
+    if type(names) != str:
+        return [names]*n
+    tokens = [t.strip() for t in names.split(", ")]
+    if len(tokens) == n:
+        return tokens
+    if len(tokens) > n:
+        solutions = _segment_trait_names(tokens, uris, known_names or {})
+        if len(solutions) == 1:
+            return solutions[0]
+    # names separated by ',' without a space
+    tokens = [t.strip() for t in names.split(",")]
+    if len(tokens) == n:
+        return tokens
+    return [names.strip()]*n
+
+def trait_names_by_uri(df: pd.DataFrame, traitname: str = "MAPPED_TRAIT", traituriname: str = "MAPPED_TRAIT_URI") -> Dict[str,str]:
+    """Trait name for each trait URI, from the rows where it is unambiguous:
+    rows with one URI, and rows with as many ', '-separated names as URIs. URIs with conflicting names are left out.
+    Args:
+        df (pd.DataFrame): GWAS Catalog associations
+    Returns:
+        (Dict[str,str]): URI -> trait name
+    """
+    names: Dict[str,set] = defaultdict(set)
+    for trait, uri in df[[traitname, traituriname]].drop_duplicates().itertuples(index=False):
+        if type(trait) != str or type(uri) != str:
+            continue
+        uris = [u.strip() for u in uri.split(",")]
+        tokens = [t.strip() for t in trait.split(", ")] if len(uris) > 1 else [trait.strip()]
+        if len(tokens) == len(uris):
+            for u, t in zip(uris, tokens):
+                names[u].add(t)
+    return {u: next(iter(n)) for u, n in names.items() if len(n) == 1}
+
+def split_traits(df,traitname="MAPPED_TRAIT",traituriname="MAPPED_TRAIT_URI",known_names: Optional[Dict[str,str]]=None):
+    """
+    Split gwascatalog trait column to single traits.
     Does this by duplicating rows with multiple traits to multiple rows, each containing only one trait.
-    In: Dataframe containing information and the trait columns, 'MAPPED_TRAIT' and 'MAPPED_TRAIT_URI'
+    In: Dataframe containing information and the trait columns, 'MAPPED_TRAIT' and 'MAPPED_TRAIT_URI',
+        optional URI -> trait name mapping to split trait names that contain commas (see split_trait_names)
     Out: Same dataframe with the information and columns 'MAPPED_TRAIT' and 'MAPPED_TRAIT_URI'
     """
     retval=[]
@@ -383,9 +468,8 @@ def split_traits(df,traitname="MAPPED_TRAIT",traituriname="MAPPED_TRAIT_URI"):
         if type(getattr(row,traituriname)) == type("string"):
             if "," in getattr(row,traituriname):
                 efos=getattr(row,traituriname).split(",")
-                traits=getattr(row,traitname).split(",")
                 efos=[e.strip() for e in efos]
-                traits=[t.strip() for t in traits]
+                traits=split_trait_names(getattr(row,traitname),efos,known_names)
                 for idx, (efo,trait) in enumerate(zip(efos,traits)):
                     new_row=row._replace(**{traitname:trait, traituriname:efo})
                     retval.append(new_row)
