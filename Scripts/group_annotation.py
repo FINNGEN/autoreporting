@@ -596,8 +596,8 @@ def construct_mapping_variant(v:Variant)->Variant:
         return v
 
 class CatalogAnnotation(AnnotationSource):
-    def __init__(self,use_gwascatalog, custom_dataresource, database_choice, localdb_path, gwas_width, gwas_pval ,gwas_threads, allele_filepath):
-        self.inner = db_factory(use_gwascatalog, custom_dataresource, database_choice, localdb_path, gwas_width, gwas_pval ,gwas_threads, allele_filepath)
+    def __init__(self,use_gwascatalog, custom_dataresource, localdb_path, gwas_width, gwas_pval, allele_filepath):
+        self.inner = db_factory(use_gwascatalog, custom_dataresource, localdb_path, gwas_width, gwas_pval, allele_filepath)
         self.cols = [
             "#variant_hit","pval","trait","trait_name","study_link"
         ]

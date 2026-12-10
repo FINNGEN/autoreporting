@@ -122,11 +122,9 @@ def main(args):
     #gwas catalog annotation
     catalog_annotation = CatalogAnnotation(args.use_gwascatalog,
                                                     args.custom_dataresource,
-                                                    args.database_choice,
                                                     args.localdb_path,
                                                     args.gwascatalog_pad,
                                                     args.gwascatalog_pval,
-                                                    args.gwascatalog_threads,
                                                     args.allele_db_file)
 
     ### Report options
@@ -249,9 +247,10 @@ if __name__=="__main__":
     parser.add_argument("--report-out",dest="report_out",type=str,default="report_out.tsv",help="Comparison report output path")
     parser.add_argument("--gwascatalog-pval",default=5e-8,type=float,help="P-value cutoff for GWASCatalog searches")
     parser.add_argument("--gwascatalog-width-kb",dest="gwascatalog_pad",type=int,default=0,help="gwascatalog range padding")
-    parser.add_argument("--gwascatalog-threads",dest="gwascatalog_threads",type=int,default=4,help="Number of concurrent queries to GWAScatalog API. Default 4. Increase if the gwascatalog api takes too long.")
-    parser.add_argument("--local-gwascatalog",dest='localdb_path',type=str,help="Path to local GWAS Catalog file.")
-    parser.add_argument("--db",dest="database_choice",type=str,choices=['local','gwas','summary_stats'],default="gwas",help="Database to use for comparison. use 'local','gwas' or 'summary_stats'.")
+    # Deprecated no-op: the GWAS Catalog API backends were removed (issue #235). Kept so that existing pipelines passing it still work.
+    parser.add_argument("--gwascatalog-threads",dest="gwascatalog_threads",type=int,default=4,help=argparse.SUPPRESS)
+    parser.add_argument("--local-gwascatalog",dest='localdb_path',type=str,help="Path to local GWAS Catalog file (associations with mapped ontologies). Required with --use-gwascatalog.")
+    parser.add_argument("--db",dest="database_choice",type=str,choices=['local'],default="local",help="Deprecated: only 'local' is supported. The GWAS Catalog v1 APIs ('gwas', 'summary_stats') were retired by EBI.")
     parser.add_argument("--gwascatalog-allele-file",dest="allele_db_file",default="",help="GWAS Catalog alleles taken from here. Use dbSNP variation VCF file (current gwcat build hg38p13, b153).")
 
     #top report creation
@@ -260,6 +259,8 @@ if __name__=="__main__":
     parser.add_argument("--efo-codes",dest="efo_traits",type=str,nargs="+",default=[],help="Specific EFO codes to look for in the top level report")
     
     args=parser.parse_args()
+    if args.use_gwascatalog and not args.localdb_path:
+        parser.error("--use-gwascatalog requires --local-gwascatalog: the GWAS Catalog APIs are no longer supported, comparison uses a local GWAS Catalog file.")
     if args.prefix!="":
         args.prefix=args.prefix+"."
     main(args)

@@ -9,7 +9,6 @@ from collections import defaultdict
 import pandas as pd, numpy as np # type: ignore
 from data_access.db import ExtDB, AlleleDB, Location, VariantData, Variant, Rsid, RsidVar
 from autoreporting_utils import Region
-from multiprocessing.dummy import Pool as ThreadPool
 
 class RequestError(Exception):
     """
@@ -36,84 +35,6 @@ class ResponseFailure(RequestError):
 
 # GWAS Catalog chromosome -> chromosome in our data. Same mapping as in VCFAlleleDB.
 GWCAT_CHROMOSOMES = {"X":"23","Y":"24","MT":"25"}
-
-class SummaryApi(ExtDB):
-    """ 
-    Gwas Catalog summary statistic API
-    """
-    def __init__(self, pval_threshold, padding, threads):
-        self.__get_trait=get_trait_name
-        self.pval_threshold = float(pval_threshold)
-        self.pad = int(padding)
-        self.threads = threads
-        self.result_size=100
-
-    def __get_associations(self,chromosome,start,end):
-        pval=self.pval_threshold
-        start=max(0,int(start)-self.pad)
-        end=int(end)+self.pad
-        size=self.result_size
-        p_lower=1e-323
-        base_url="https://www.ebi.ac.uk/gwas/summary-statistics/api/chromosomes/"
-        association="/associations"
-        url="{}{}{}".format(base_url,chromosome,association)
-        payload={"p_upper":pval,"p_lower":p_lower,
-            "reveal":"all","bp_lower":start,"bp_upper":end,"start":0,"size":size}
-        try:
-            r=try_request("GET",url,params=payload)
-        except ResourceNotFound:
-            print("No variants found in {}:{}-{}".format(chromosome,start,end))
-            return []
-        except ResponseFailure:
-            print("Request failure for {}:{}-{}".format(chromosome,start,end))
-            return []
-        dump=r.json()
-        dumplst=[]
-        if "_links" not in dump.keys():
-            return []
-        dumplst.append(dump["_embedded"]["associations"])
-        i=1
-        while "next" in dump["_links"].keys():
-            try:
-                r=try_request("GET",url,params=payload)
-            except ResourceNotFound:
-                print("No variants found in {}:{}-{}".format(chromosome,start,end))
-                return []
-            except ResponseFailure:
-                print("Request failure for {}:{}-{}".format(chromosome,start,end))
-                return []
-            if type(r) == type(None):
-                break
-            dump=r.json()
-            dumplst.append(dump["_embedded"]["associations"])
-            if "_links" not in dump.keys():
-                break
-            i+=1
-        retval_=parse_output(dumplst)
-        retval=[]
-        for record in retval_:
-            if record["hm_code"] not in [9, 14, 15, 16, 17, 18]:
-                retval.append({"chrom":record["chromosome"],"pos":record["base_pair_location"],"ref":record["hm_effect_allele"],
-                "alt":record["hm_other_allele"],"pval":record["p_value"],"trait":record["trait"][0]})
-        for record in retval:
-            record["trait_name"] = self.__get_trait(record["trait"])
-        return retval
-
-    def associations_for_regions(self, regions: List[Region]) -> List[Dict[str, Any]]:
-        """Return associations for a list of Regions
-        Args:
-            regions (List[Region]): The list of regions for which associations are queried
-        """
-        data_lst=[]
-        for region in regions:
-            data_lst.append([region.chrom,region.start,region.end])
-        results = None
-        with ThreadPool(self.threads) as pool:
-            results=pool.starmap(self.__get_associations,data_lst)
-        results=[r for r in results if r != None]
-        results=[i for sublist in results for i in sublist]
-        return results
-
 
 def _gwcat_set_column_types(data: pd.DataFrame) -> pd.DataFrame:
     """Helper funtion to set the types of dataframe columns.
@@ -257,86 +178,6 @@ def _resolve_alleles(rsids: List[Rsid], variantdata: List[VariantData])->List[Rs
         ) 
         for a in merged_data.itertuples()
     ]
-
-class GwasApi(ExtDB):
-    """ 
-    Gwas Catalog + ensembl api, returning values identical to the gwas catalog website.
-    """
-
-    def __init__(self, pval_threshold, padding, threads, alleledb):
-        self.pval_threshold = float(pval_threshold)
-        self.pad = int(padding)
-        self.threads = threads
-        self.alleledb=alleledb
-
-    def __get_associations(self,chromosome,start,end):
-        pval=self.pval_threshold
-        start=max(0,int(start)-self.pad)
-        end=int(end)+self.pad
-        url="https://www.ebi.ac.uk/gwas/api/search/downloads?q=chromosomeName: {} AND chromosomePosition:[ {} TO {}"\
-            "]&pvalfilter=&orfilter=&betafilter=&datefilter=&genomicfilter=&genotypingfilter[]=&traitfilter[]=&dateaddedfilter=&facet=association&efo=true".format(
-            chromosome,start,end)
-        #gwcat_response=requests.get(url)
-        try:
-            gwcat_response=try_request("GET",url=url)
-        except ResourceNotFound:
-            return []
-        except ResponseFailure as e:
-            print(e,e.parameters)
-            return []
-        s_io=StringIO(gwcat_response.text)
-        df=pd.read_csv(s_io,sep="\t")
-        if df.empty:
-            return []
-        cols=["SNP_ID_CURRENT","CHR_ID","CHR_POS","P-VALUE","PVALUE_MLOG","MAPPED_TRAIT","MAPPED_TRAIT_URI","LINK","STUDY"]
-        tmpdf=df.loc[:,cols].copy()
-        #deal with multiple efo codes in retval trait uri column
-        retval = split_traits(tmpdf)
-        if retval.empty:
-            return []
-        retval=retval.reset_index()
-        retval.loc[:,"trait"]=retval.loc[:,"MAPPED_TRAIT_URI"].apply(lambda x: parse_efo(x))
-        retval=_gwcat_set_column_types(retval)
-        retval = retval[retval["pval"]<=pval]
-        return retval.to_dict("records")
-
-    def associations_for_regions(self, regions: List[Region]) -> List[Dict[str, Any]]:
-        data_lst=[]
-        for region in regions:
-            data_lst.append([region.chrom,region.start,region.end])
-        results = None
-        with ThreadPool(self.threads) as pool:
-            results=pool.starmap(self.__get_associations,data_lst)
-        results=[r for r in results if r != None]
-        results=[i for sublist in results for i in sublist]
-        #TODO: get rid of this ugly format switching
-        result_df = pd.DataFrame(results)
-        if result_df.empty:
-            return []
-        df_out = add_alleles(result_df,self.alleledb)
-        return df_out.to_dict("records")
-
-def parse_output(dumplst):
-    rows=[]
-    for d in dumplst:
-        for k in d.keys():
-            rows.append(d[k])
-    return rows
-
-def get_trait_name(trait):
-    base_url="https://www.ebi.ac.uk/gwas/rest/api/efoTraits/"
-    try:
-        r=try_request("GET",url="{}{}".format(base_url,trait) )
-    except ResourceNotFound:
-        print("Trait {} not found in GWASCatalog".format(trait))
-        return "NA"
-    except ResponseFailure:
-        print("Request for trait {} failed".format(trait))
-        return "NA"
-    except:#unhandled exceptions
-        raise
-    else:
-        return r.json()["trait"]
 
 def try_request(method,url,headers=None,data="", params={},retry_count=5):
     """
