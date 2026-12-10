@@ -19,7 +19,7 @@ task report {
     String functional_annotation
     String functional_annotation_tb=functional_annotation+".tbi"
 
-    File? local_gwcatalog
+    File local_gwcatalog
 
     Float sign_treshold
     Float alt_sign_treshold
@@ -30,7 +30,6 @@ task report {
     Float gwascatalog_pval
     Int gwascatalog_width_kb
     Int cpus
-    Int gwascatalog_threads
     Int memory
     File efo_map
     File custom_dataresource
@@ -42,7 +41,6 @@ task report {
     String secondary_grouping_method
     String ignore_region
 
-    String db_choice
     Array[String] column_names
     String extra_columns
     String previous_release_columns
@@ -96,7 +94,7 @@ task report {
         functional_annotation="--functional-path ${functional_annotation}" if "${functional_annotation}" != empty_file else "" 
         previous_release="--previous-release-path ${previous_release}" if "${previous_release}" != empty_file else "" 
         previous_release_columns = "--previous-release-extra-cols ${previous_release_columns}" if "${previous_release_columns}" != "" else ""
-        local_gwascatalog="${"--local-gwascatalog "+ local_gwcatalog}"
+        local_gwascatalog="${local_gwcatalog}"
 
         sign_treshold=${sign_treshold}
         alt_sign_treshold=${alt_sign_treshold}
@@ -105,14 +103,12 @@ task report {
         plink_memory=${plink_memory}
         gwascatalog_pval=${gwascatalog_pval}
         gwascatalog_width_kb=${gwascatalog_width_kb}
-        gwascatalog_threads=${gwascatalog_threads}
         strict_group_r2=${strict_group_r2}
 
         group="--group" if "${group}"=="true" else ""
         overlap="--overlap" if "${overlap}"=="true" else ""
         grouping_method = "${primary_grouping_method}" if "${credible_set}" != empty_file else "${secondary_grouping_method}" 
         ignore_cmd = "--ignore-region ${ignore_region}" if "${ignore_region}" != "" else ""
-        db_choice = "${db_choice}"
         custom_dataresource="${custom_dataresource}"
         column_names = "${sep=" " column_names}"
         extra_columns = "${extra_columns}"
@@ -158,17 +154,15 @@ task report {
                     f"{previous_release} "
                     f"{credset} "
                     f"--use-gwascatalog "
-                    f"--gwascatalog-threads {gwascatalog_threads} "
                     f"--strict-group-r2 {strict_group_r2} "
                     f"--gwascatalog-pval {gwascatalog_pval} "
                     f"--gwascatalog-width-kb {gwascatalog_width_kb} "
-                    f"--db {db_choice} "
                     f"--column-labels {column_names} "
                     f"--extra-cols {extra_columns} "
                     f"{previous_release_columns} "
                     f"{phenotype_info} "
                     f"--gwascatalog-allele-file {alleledb_file} "
-                    f"{local_gwascatalog} " #local gwascatalog
+                    f"--local-gwascatalog {local_gwascatalog} "
                     f"{efo_cmd} " #efo
                     f"{ignore_cmd} " #ignore
                     f"--custom-dataresource {custom_dataresource} "

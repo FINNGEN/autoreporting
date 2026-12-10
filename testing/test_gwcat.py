@@ -6,7 +6,7 @@ from typing import List
 sys.path.append("../")
 sys.path.append("./")
 sys.path.insert(0, './Scripts')
-from Scripts.data_access import gwcatalog_api
+from Scripts.data_access import gwcatalog_api, datafactory
 from Scripts.data_access.db import AlleleDB, Location, VariantData, Variant, RsidVar, Rsid
 from Scripts.autoreporting_utils import Region
 import itertools
@@ -155,30 +155,6 @@ class TestGwcat(unittest.TestCase):
     """
     
 
-    def test_get_trait_name(self):
-        """
-        Test get_trait_name
-        Test cases:
-            Call with a trait that 'does exist' in gwascatalog
-            Call with a trait that 'does not exist' in gwascatalog
-        """
-        #does exist
-        trait="trait1"
-        trait_name="trait_name"
-        tryurl="https://www.ebi.ac.uk/gwas/rest/api/efoTraits/{}".format(trait)
-        response_mock=mock.Mock()
-        response_mock.json=lambda:{"trait":trait_name}
-        with mock.patch("Scripts.data_access.gwcatalog_api.try_request",return_value = response_mock) as mock_try:
-            return_value=gwcatalog_api.get_trait_name(trait)
-        self.assertEqual(return_value,trait_name)
-        mock_try.assert_called_with("GET",url=tryurl)
-        #does not exist, raises exception gwcatalog_api.ResourceNotFound
-        with mock.patch("Scripts.data_access.gwcatalog_api.try_request",side_effect = gwcatalog_api.ResourceNotFound):
-            with mock.patch("Scripts.data_access.gwcatalog_api.print"):
-                return_value=gwcatalog_api.get_trait_name(trait)
-        self.assertEqual("NA",return_value)
-        #TODO: handle unhandled exception
-
     def test_parse_efo(self):
         """
         Test parse_efo
@@ -326,55 +302,25 @@ class TestLocalDB(unittest.TestCase):
         self.assertEqual(assocs,validationdata)
 
 
-class testGWASDB(unittest.TestCase):
-    def test_init(self):
-        mockdb = MockAlleleDB()
-        db = gwcatalog_api.GwasApi(0.1,100,1,mockdb)
+class TestDbFactory(unittest.TestCase):
+    """GWAS Catalog comparison is only available from a local catalog file (issue #235)
+    """
+    def test_gwascatalog_requires_local_file(self):
+        with self.assertRaises(ValueError):
+            datafactory.db_factory(True,"",None,0,5e-8,"")
 
-    def test_associations_for_regions(self):
-        mockdb = MockAlleleDB()
-        db = gwcatalog_api.GwasApi(1.0,100,1,mockdb)
-        ranges = [
-            Region("1",1,2),
-            Region("2",10,12),
-            Region("3",100,102)
-        ]
-        
-        request_val = mock.Mock() 
-        data = data = {
-            "SNP_ID_CURRENT": [12345,54321,90001],
-            "CHR_ID":["1","2","3"],
-            "CHR_POS":[1,10,100],
-            "P-VALUE":[0.1,0.1,0.1],
-            "PVALUE_MLOG":[2.,2.,2.],
-            "MAPPED_TRAIT":["A1","B1","C1"],
-            "MAPPED_TRAIT_URI":["A1","B2","C3"],
-            "LINK":["link","link","link"],
-            "STUDY":["study1","study2","study3"]
-        }
-        data=pd.DataFrame(data)
-        buf = StringIO()
-        data.to_csv(buf,index=False,sep="\t")
-        buf.seek(0)
-        request_val.text = buf.getvalue()
-        
-        with mock.patch("Scripts.data_access.gwcatalog_api.try_request",return_value=request_val) as mock_request:
-            assocs = db.associations_for_regions(ranges)
-        validationdata = [{
-            "rsid": 12345,
-            "chrom":"1",
-            "pos":1,
-            "ref":"A",
-            "alt":"C",
-            "pval":0.1,
-            "pval_mlog":2.,
-            "trait_name":"A1",
-            "trait":"A1",
-            "study_link":"link",
-            "study":"study1"
-            }
-        ]
-        self.assertEqual(assocs,validationdata)
+    def test_no_gwascatalog(self):
+        db = datafactory.db_factory(False,"",None,0,5e-8,"")
+        self.assertEqual(db.associations_for_regions([Region("1",1,2)]),[])
+
+    def test_local_gwascatalog(self):
+        with mock.patch("Scripts.data_access.datafactory.alleledb.VCFAlleleDB") as mock_alleledb, \
+             mock.patch("Scripts.data_access.datafactory.gwcatalog_api.LocalDB") as mock_localdb:
+            db = datafactory.db_factory(True,"","catalog.tsv",25,5e-8,"alleles.vcf.gz")
+        mock_alleledb.assert_called_once_with("alleles.vcf.gz")
+        mock_localdb.assert_called_once_with("catalog.tsv",5e-8,25,mock_alleledb.return_value)
+        self.assertEqual(db.db,[mock_localdb.return_value])
+
 
 class TestTraitSplitting(unittest.TestCase):
     """Splitting of multi-trait MAPPED_TRAIT values, where trait names can contain commas

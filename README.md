@@ -158,18 +158,17 @@ gws_path |  Path to the tabixed and bgzipped summary statistic that is going to 
 --gnomad-path | path to gnomAD v4  genome annotation file.| --gnomad-path gnomad4_path/annotation.txt.gz
 --finngen-path | Path to FinnGen annotation file, containing e.g. most severe consequence and corresponding gene of the variants | --finngen-path path_to_file/annotation.tsv.gz 
 --functional-path | File path to functional annotation file | --functional-path path_to_file/annotation.tsv.gz 
---use-gwascatalog | Add flag to compare results against GWAS Catalog associations | --use-gwascatalog 
+--use-gwascatalog | Add flag to compare results against GWAS Catalog associations. Requires `--local-gwascatalog`. | --use-gwascatalog 
 --custom-dataresource | Compare against associations defined in an additional file. | --custom-dataresource file.tsv 
 --report-out | comparison output file, default 'report_out.csv'. The final output of the script | --report-out output.tsv 
 --gwascatalog-pval | P-value to use for filtering results from GWAS Catalog. default 5e-8 | --gwascatalog-pval 5e-6 
 --gwascatalog-width-kb | Buffer outside gws variants that is searched from GWAS Catalog, in kilobases. Default 25  | --gwascatalog-width-kb 50 
---gwascatalog-threads | Number of concurrent queries to gwasgatalog API. Default 4. Increase to speed up gwascatalog comparison. | --gwascatalog-threads 8 
---gwascatalog-allele-file | compressed & tabixed VCF file which contains alleles for rsids. Required for `gwas` and `local` gwascatalog dbs. Must be matching build and version with GWAS Catalog. Currently hg38.12 b153. | --gwascatalog-allele-file
+--gwascatalog-allele-file | compressed & tabixed VCF file which contains alleles for rsids. Required with `--use-gwascatalog`. Must be matching build and version with GWAS Catalog. Currently hg38.12 b153. | --gwascatalog-allele-file
 --extra-cols | Include additional columns from the summary file in the analysis, for example effect size, rsid or allele frequencies. Values are added both to variant reports and group reports, with names like lead_COLNAME in group report. | --extra-cols sebeta rsid maf_cases maf_controls 
 --top-report-out | Name of per-group aggregated report output | --top-report-out top_report.csv 
 --efo-traits | specific traits that you want to concentrate on the top level locus report. Other found traits will be reported on a separate column from these. Use Experimental Factor Ontology codes. | --efo-traits EFO_1 EFO_2 EFO_3 EFO_4 
---local-gwascatalog | File path to gwas catalog downloadable associations with mapped ontologies. | --local-gwascatalog gwascatalog-associations-with-ontologies.tsv 
---db | Choose which comparison database to use: GWAS Catalog proper, GWAS Catalog's summary statistic api, or a local copy of GWAS Catalog. With local copy, you need to supply the --local-gwascatalog filepath | --db gwas \| summary_stats \| local 
+--local-gwascatalog | File path to gwas catalog downloadable associations with mapped ontologies. Required with `--use-gwascatalog`. | --local-gwascatalog gwascatalog-associations-with-ontologies.tsv 
+--db | Deprecated. Only `local` is accepted (the default): GWAS Catalog comparison always uses the local copy given with `--local-gwascatalog`. The former `gwas` and `summary_stats` options relied on GWAS Catalog v1 REST APIs, which EBI retired in August 2026. | --db local 
 
 ###  4.1.2. <a name='Example'></a>Example
 
@@ -193,8 +192,8 @@ gnomad_path=path_to_annotation/gnomad.gz                    # gnomad v4 annotati
 finngen_ann=path_to_annotation/annotation.gz                # finngen annotation file
 functional_ann=path_to_annotation/functional_annotations.gz # annotation file with functional consequences
 gwas_allele_path=path_to_allele_vcf/dbsnp_vcf.gz            # GWAS Catalog allele annotation file 
+gwas_catalog=path_to_gwcat/gwas_catalog_associations.tsv    # Local GWAS Catalog associations with mapped ontologies 
 use_gwascatalog="--use-gwascatalog"                         # Compare against GWAS Catalog
-db=gwas                                                     # GWAS Catalog database: local copy (local), normal (gwas), or summary statistic API (summ_stats)
 extracols='rsid beta sebeta maf maf_cases maf_controls'     # Add additional columns to reports
 
 
@@ -209,7 +208,8 @@ python3 Scripts/main.py $file --sign-treshold $sig_p  \
         --gnomad-path $gnomad_path
         --functional-path $functional_ann \
         --gwascatalog-allele-file  $gwas_allele_path \
-        $use_gwascatalog --db $db --extra-cols $extracols
+        $use_gwascatalog --local-gwascatalog $gwas_catalog \
+        --extra-cols $extracols
 ```
 
 
